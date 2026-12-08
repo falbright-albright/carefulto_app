@@ -11,11 +11,13 @@ import {
   isStatus,
   isUuid,
   KIND_LABEL,
+  listEvents,
   listMessages,
   listRequestsForAdmin,
   listRequestsForCustomer,
   parseMessage,
   parseNewRequest,
+  redactEventsForCustomer,
   redactForCustomer,
   STATUS_LABEL,
   type AdminRequestFilter,
@@ -38,10 +40,12 @@ async function loadVisible(
 }
 
 async function detail(request: SupportRequestView, user: User): Promise<Response> {
-  const messages = await listMessages(request.id);
+  const [messages, events] = await Promise.all([listMessages(request.id), listEvents(request.id)]);
+  const admin = user.role === "admin";
   return json({
     request,
-    messages: user.role === "admin" ? messages : redactForCustomer(messages),
+    messages: admin ? messages : redactForCustomer(messages),
+    events: admin ? events : redactEventsForCustomer(events),
   });
 }
 
@@ -146,9 +150,17 @@ export async function reply(
 
   const isAdmin = user.role === "admin";
   await sql.begin(async (tx) => {
+    // Replying to a resolved request reopens it. clock_timestamp() (not the
+    // transaction's now()) puts the "reopened" row just before the reply.
+    if (!isAdmin && request.status === "resolved") {
+      await tx`
+        INSERT INTO support_events (request_id, actor_id, kind, created_at)
+        VALUES (${request.id}, ${user.id}, 'reopened', clock_timestamp())
+      `;
+    }
     await tx`
-      INSERT INTO support_messages (request_id, author_id, body)
-      VALUES (${request.id}, ${user.id}, ${msg.body})
+      INSERT INTO support_messages (request_id, author_id, body, created_at)
+      VALUES (${request.id}, ${user.id}, ${msg.body}, clock_timestamp())
     `;
     if (isAdmin) {
       await tx`
@@ -199,13 +211,24 @@ export async function setStatus(
   if (!isStatus(status)) return error("status must be open, in_review or resolved");
   if (status === request.status) return detail(request, user);
 
-  await sql`
-    UPDATE support_requests
-    SET status = ${status},
-        resolved_at = ${status === "resolved" ? sql`now()` : null},
-        updated_at = now()
-    WHERE id = ${request.id}
-  `;
+  // Resolving, and reopening a resolved request, show up in the conversation.
+  const event =
+    status === "resolved" ? "resolved" : request.status === "resolved" ? "reopened" : null;
+  await sql.begin(async (tx) => {
+    await tx`
+      UPDATE support_requests
+      SET status = ${status},
+          resolved_at = ${status === "resolved" ? sql`now()` : null},
+          updated_at = now()
+      WHERE id = ${request.id}
+    `;
+    if (event) {
+      await tx`
+        INSERT INTO support_events (request_id, actor_id, kind)
+        VALUES (${request.id}, ${user.id}, ${event})
+      `;
+    }
+  });
   // The customer hears about resolving and reopening; "in review" is internal.
   if (status === "resolved" || request.status === "resolved") {
     await notify({

@@ -136,6 +136,20 @@ describe.skipIf(!enabled)("support requests", () => {
     expect(resolved.request.resolvedAt).not.toBeNull();
     expect(await notificationsFor(customer, id)).toEqual(["support_reply", "support_status"]);
 
+    // The resolve shows in the conversation; customers see "CarefulTO Support".
+    expect(resolved.events).toHaveLength(1);
+    expect(resolved.events[0]).toMatchObject({
+      kind: "resolved",
+      actorName: admin.name,
+    });
+    const resolvedAsCustomer = await body(await getOne(get(), { id }, customer));
+    expect(resolvedAsCustomer.events[0]).toMatchObject({
+      kind: "resolved",
+      actorRole: "admin",
+      actorName: "CarefulTO Support",
+      actorId: "",
+    });
+
     // Customer replies on a resolved request -> reopened, admins notified.
     const reopened = await body(await reply(post({ message: "And holidays?" }), { id }, customer));
     expect(reopened.request).toMatchObject({
@@ -145,9 +159,61 @@ describe.skipIf(!enabled)("support requests", () => {
     });
     expect(await notificationsFor(admin, id)).toContain("support_customer_reply");
 
+    // The reopen is an event by the customer, placed just before their reply.
+    expect(reopened.events.map((e: { kind: string }) => e.kind)).toEqual(["resolved", "reopened"]);
+    expect(reopened.events[1].actorName).toBe(customer.name);
+    const lastMsg = reopened.messages[reopened.messages.length - 1];
+    expect(new Date(reopened.events[1].createdAt).getTime()).toBeLessThan(
+      new Date(lastMsg.createdAt).getTime(),
+    );
+
+    // Admin resolves, then reopens from the status control: both recorded,
+    // and the customer is told about each.
+    await setStatus(post({ status: "resolved" }), { id }, admin);
+    const adminReopen = await body(await setStatus(post({ status: "open" }), { id }, admin));
+    expect(adminReopen.events.map((e: { kind: string }) => e.kind)).toEqual([
+      "resolved",
+      "reopened",
+      "resolved",
+      "reopened",
+    ]);
+    expect(
+      (await notificationsFor(customer, id)).filter((t) => t === "support_status"),
+    ).toHaveLength(3);
+    // "In review" is internal: no event.
+    const inReview = await body(await setStatus(post({ status: "in_review" }), { id }, admin));
+    expect(inReview.events).toHaveLength(4);
+
     // Bad status / empty reply are rejected.
     expect((await setStatus(post({ status: "closed" }), { id }, admin)).status).toBe(400);
     expect((await reply(post({ message: "  " }), { id }, customer)).status).toBe(400);
+  });
+
+  test("every reply notifies the other side, for the whole conversation", async () => {
+    const created = await body(
+      await create(
+        post({
+          kind: "comment",
+          subject: "Great service",
+          message: "Loved it.",
+        }),
+        {},
+        customer,
+      ),
+    );
+    const id = created.request.id as string;
+    expect(await notificationsFor(admin, id)).toEqual(["support_request_created"]);
+
+    for (let i = 0; i < 2; i++) {
+      await reply(post({ message: `Thanks ${i}` }), { id }, admin);
+      await reply(post({ message: `Follow-up ${i}` }), { id }, customer);
+    }
+    expect(await notificationsFor(customer, id)).toEqual(["support_reply", "support_reply"]);
+    expect(await notificationsFor(admin, id)).toEqual([
+      "support_request_created",
+      "support_customer_reply",
+      "support_customer_reply",
+    ]);
   });
 
   test("lists: customers see only their own; admins filter by status and kind", async () => {

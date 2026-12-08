@@ -132,6 +132,17 @@ export interface SupportMessageView {
   createdAt: string;
 }
 
+// A status change shown as a row in the conversation timeline.
+export interface SupportEventView {
+  id: string;
+  kind: "resolved" | "reopened";
+  actorId: string;
+  actorName: string;
+  // Customers see "CarefulTO Support" for an admin's event, as for replies.
+  actorRole: "customer" | "admin";
+  createdAt: string;
+}
+
 const SELECT = sql`
   SELECT r.id, r.ref_number, r.kind, r.status, r.subject,
          r.customer_id, cu.name AS customer_name,
@@ -241,5 +252,29 @@ export async function listMessages(requestId: string): Promise<SupportMessageVie
 export function redactForCustomer(messages: SupportMessageView[]): SupportMessageView[] {
   return messages.map((m) =>
     m.authorRole === "admin" ? { ...m, authorId: "", authorName: "CarefulTO Support" } : m,
+  );
+}
+
+export async function listEvents(requestId: string): Promise<SupportEventView[]> {
+  const rows = await sql`
+    SELECT e.id, e.kind, e.actor_id, u.name AS actor_name, u.role, e.created_at
+    FROM support_events e JOIN users u ON u.id = e.actor_id
+    WHERE e.request_id = ${requestId}
+    ORDER BY e.created_at, e.id
+  `;
+  return rows.map((r) => ({
+    id: r.id,
+    kind: r.kind,
+    actorId: r.actor_id,
+    actorName: r.actor_name,
+    actorRole: r.role === "admin" ? "admin" : "customer",
+    createdAt: r.created_at,
+  }));
+}
+
+// Customers don't see which admin resolved or reopened a request either.
+export function redactEventsForCustomer(events: SupportEventView[]): SupportEventView[] {
+  return events.map((e) =>
+    e.actorRole === "admin" ? { ...e, actorId: "", actorName: "CarefulTO Support" } : e,
   );
 }

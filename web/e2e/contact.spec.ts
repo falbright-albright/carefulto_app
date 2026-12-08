@@ -68,6 +68,11 @@ test("a customer's question is answered and resolved by an admin", async ({ page
   await page.getByLabel(/Reply to Casey Contact/).fill("Yes, 9am to 5pm on Sundays.");
   await page.getByRole("button", { name: "Send & resolve" }).click();
   await expect(page.getByText("Resolved", { exact: true }).first()).toBeVisible();
+  // The resolve is a row at the end of the conversation, with the admin's name.
+  await expect(page.getByTestId("event-resolved")).toContainText(
+    "(you) marked this request as resolved",
+  );
+  await expect(page.getByRole("button", { name: "Reopen" })).toBeVisible();
   await page.getByRole("link", { name: "Back to requests" }).click();
   await expect(page.getByRole("tab", { name: /Requests/ })).toHaveAttribute("data-state", "active");
   await signOut(page);
@@ -78,7 +83,21 @@ test("a customer's question is answered and resolved by an admin", async ({ page
   await page.getByRole("link", { name: new RegExp(`${ref}.*marked resolved`) }).click();
   await expect(page.getByText("Yes, 9am to 5pm on Sundays.")).toBeVisible();
   const convo = page.getByRole("list", { name: "Conversation" });
-  await expect(convo.getByText("CarefulTO Support")).toBeVisible();
-  await expect(convo.getByText("Yes, 9am to 5pm on Sundays.")).toBeVisible();
+  await expect(convo.locator("li").filter({ hasText: "Yes, 9am to 5pm" })).toContainText(
+    "CarefulTO Support",
+  );
+  await expect(convo.getByTestId("event-resolved")).toContainText(
+    "CarefulTO Support marked this request as resolved",
+  );
   await expect(page.getByText("Replying will reopen it.")).toBeVisible();
+
+  // Replying reopens it: a "reopened" row, then the reply.
+  await page.getByRole("button", { name: "Reply", exact: true }).click();
+  await page.getByLabel("Still need help?").fill("And on holidays?");
+  await page.getByRole("button", { name: "Send reply" }).click();
+  await expect(convo.getByTestId("event-reopened")).toContainText(
+    "Casey Contact (you) reopened this request",
+  );
+  await expect(convo.getByText("And on holidays?")).toBeVisible();
+  await expect(page.getByText("Open", { exact: true }).first()).toBeVisible();
 });

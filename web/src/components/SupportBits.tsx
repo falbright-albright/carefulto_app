@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { ChevronRight, MessageSquareReply } from "lucide-react";
+import { ChevronRight, CircleCheck, MessageSquareReply } from "lucide-react";
 import type { SupportRequest, SupportStatus } from "@/lib/api";
 import {
   orderNo,
@@ -10,8 +10,14 @@ import {
 } from "@/lib/format";
 import { Badge } from "@/components/ui/badge";
 
+// Resolved gets a check icon, like GitHub's closed-issue state label.
 export function SupportStatusBadge({ status }: { status: SupportStatus }) {
-  return <Badge variant={SUPPORT_STATUS_VARIANT[status]}>{SUPPORT_STATUS_LABEL[status]}</Badge>;
+  return (
+    <Badge variant={SUPPORT_STATUS_VARIANT[status]} className="shrink-0 gap-1">
+      {status === "resolved" && <CircleCheck className="h-3.5 w-3.5" aria-hidden />}
+      {SUPPORT_STATUS_LABEL[status]}
+    </Badge>
+  );
 }
 
 // One request in a list, linking to its conversation at /requests/:id.

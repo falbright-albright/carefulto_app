@@ -134,9 +134,21 @@ export interface SupportMessage {
   createdAt: string;
 }
 
+// A status change shown as a row in the conversation timeline.
+export interface SupportEvent {
+  id: string;
+  kind: "resolved" | "reopened";
+  actorId: string;
+  // "CarefulTO Support" for customers when an admin did it.
+  actorName: string;
+  actorRole: "customer" | "admin";
+  createdAt: string;
+}
+
 export interface SupportThread {
   request: SupportRequest;
   messages: SupportMessage[];
+  events: SupportEvent[];
 }
 
 export interface AdminUser {

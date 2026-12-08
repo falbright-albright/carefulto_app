@@ -205,6 +205,18 @@ CREATE TABLE IF NOT EXISTS support_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_support_messages_request ON support_messages(request_id, created_at);
 
+-- Status changes shown inside a conversation, like GitHub's "closed this"
+-- timeline rows: an admin resolving a request, or anyone reopening it (a
+-- customer reopens by replying to a resolved request).
+CREATE TABLE IF NOT EXISTS support_events (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  request_id  UUID NOT NULL REFERENCES support_requests(id) ON DELETE CASCADE,
+  actor_id    UUID NOT NULL REFERENCES users(id),
+  kind        TEXT NOT NULL CHECK (kind IN ('resolved', 'reopened')),
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_support_events_request ON support_events(request_id, created_at);
+
 -- Notifications can now point at a support request instead of an order.
 ALTER TABLE order_events ALTER COLUMN order_id DROP NOT NULL;
 ALTER TABLE order_events ADD COLUMN IF NOT EXISTS support_request_id UUID

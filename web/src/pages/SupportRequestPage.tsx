@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { toast } from "sonner";
-import { ArrowLeft, Send } from "lucide-react";
-import { api, ApiError, type SupportStatus, type SupportThread } from "@/lib/api";
+import { ArrowLeft, CircleCheck, RefreshCcw, Send } from "lucide-react";
+import {
+  api,
+  ApiError,
+  type SupportEvent,
+  type SupportMessage,
+  type SupportStatus,
+  type SupportThread,
+} from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import {
   orderNo,
@@ -139,8 +146,32 @@ export default function SupportRequestPage() {
   );
 }
 
+type TimelineItem =
+  | { type: "message"; at: number; m: SupportMessage }
+  | { type: "event"; at: number; e: SupportEvent };
+
+// Messages and status events in time order. On a tie the event goes first:
+// a customer's reply that reopens a request comes after the "reopened" row.
+export function timeline(messages: SupportMessage[], events: SupportEvent[]): TimelineItem[] {
+  const items: TimelineItem[] = [
+    ...messages.map((m) => ({
+      type: "message" as const,
+      at: Date.parse(m.createdAt),
+      m,
+    })),
+    ...(events ?? []).map((e) => ({
+      type: "event" as const,
+      at: Date.parse(e.createdAt),
+      e,
+    })),
+  ];
+  return items.sort(
+    (a, b) => a.at - b.at || (a.type === "event" ? -1 : 1) - (b.type === "event" ? -1 : 1),
+  );
+}
+
 function Thread({
-  thread: { request: r, messages },
+  thread: { request: r, messages, events },
   isAdmin,
   myId,
   reply,
@@ -159,148 +190,248 @@ function Thread({
   changeStatus: (s: SupportStatus) => void;
 }) {
   const resolved = r.status === "resolved";
+  const [composing, setComposing] = useState(false);
+  const items = timeline(messages, events);
+  const showComposer = !resolved || (!isAdmin && composing);
   return (
     <div className="space-y-4">
-      <Card>
-        <CardHeader className="flex-row items-start justify-between gap-4 space-y-0">
-          <div className="min-w-0">
-            <p className="font-mono text-xs font-semibold text-primary">{r.ref}</p>
-            <CardTitle className="mt-1 break-words text-xl">{r.subject}</CardTitle>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {SUPPORT_KIND_LABEL[r.kind]} · opened {when(r.createdAt)}
-            </p>
-          </div>
-          <SupportStatusBadge status={r.status} />
-        </CardHeader>
-        <CardContent className="grid gap-1 text-sm">
-          {isAdmin && (
-            <p>
-              <span className="text-muted-foreground">Customer:</span>{" "}
-              <Link
-                to={`/admin/users/${r.customerId}`}
-                className="text-primary underline underline-offset-2"
-              >
-                {r.customerName}
-              </Link>
-            </p>
-          )}
-          {r.orderId && r.orderNumber !== null && (
-            <p>
-              <span className="text-muted-foreground">Order:</span>{" "}
-              <Link
-                to={`/orders/${r.orderId}`}
-                className="font-mono text-primary underline underline-offset-2"
-              >
-                {orderNo(r.orderNumber)}
-              </Link>
-            </p>
-          )}
-          {r.courierName && (
-            <p>
-              <span className="text-muted-foreground">Courier:</span>{" "}
-              {isAdmin && r.courierId ? (
+      {/* The timeline: a line from the request card down to the last row,
+          running behind the messages, as on a GitHub issue. */}
+      <div className="relative">
+        <span
+          aria-hidden
+          data-testid="timeline-line"
+          className="absolute bottom-4 left-[15px] top-0 border-l-2 border-border"
+        />
+        <Card className="relative">
+          <CardHeader className="flex-row items-start justify-between gap-4 space-y-0">
+            <div className="min-w-0">
+              <p className="font-mono text-xs font-semibold text-primary">{r.ref}</p>
+              <CardTitle className="mt-1 break-words text-xl">{r.subject}</CardTitle>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {SUPPORT_KIND_LABEL[r.kind]} · opened {when(r.createdAt)}
+              </p>
+            </div>
+            <SupportStatusBadge status={r.status} />
+          </CardHeader>
+          <CardContent className="grid gap-1 text-sm">
+            {isAdmin && (
+              <p>
+                <span className="text-muted-foreground">Customer:</span>{" "}
                 <Link
-                  to={`/admin/users/${r.courierId}`}
+                  to={`/admin/users/${r.customerId}`}
                   className="text-primary underline underline-offset-2"
                 >
-                  {r.courierName}
+                  {r.customerName}
                 </Link>
-              ) : (
-                r.courierName
-              )}
-            </p>
-          )}
-          {isAdmin && (
-            <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-3">
-              <Label htmlFor="sr-status" className="text-muted-foreground">
-                Status
-              </Label>
-              <Select
-                value={r.status}
-                onValueChange={(v) => changeStatus(v as SupportStatus)}
-                disabled={busy}
-              >
-                <SelectTrigger id="sr-status" className="w-40">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {(["open", "in_review", "resolved"] as const).map((s) => (
-                    <SelectItem key={s} value={s}>
-                      {SUPPORT_STATUS_LABEL[s]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      <ol className="space-y-3" aria-label="Conversation">
-        {messages.map((m) => {
-          const mine = m.authorId === myId;
-          const staff = m.authorRole === "admin";
-          return (
-            <li key={m.id} className={cn("flex", mine ? "justify-end" : "justify-start")}>
-              <div
-                className={cn(
-                  "max-w-[85%] rounded-lg border px-4 py-3",
-                  staff ? "border-primary/20 bg-primary/5" : "bg-card",
+              </p>
+            )}
+            {r.orderId && r.orderNumber !== null && (
+              <p>
+                <span className="text-muted-foreground">Order:</span>{" "}
+                <Link
+                  to={`/orders/${r.orderId}`}
+                  className="font-mono text-primary underline underline-offset-2"
+                >
+                  {orderNo(r.orderNumber)}
+                </Link>
+              </p>
+            )}
+            {r.courierName && (
+              <p>
+                <span className="text-muted-foreground">Courier:</span>{" "}
+                {isAdmin && r.courierId ? (
+                  <Link
+                    to={`/admin/users/${r.courierId}`}
+                    className="text-primary underline underline-offset-2"
+                  >
+                    {r.courierName}
+                  </Link>
+                ) : (
+                  r.courierName
                 )}
-              >
-                <p className="text-xs font-medium">
-                  {mine ? "You" : m.authorName}
-                  <span className="ml-2 font-normal text-muted-foreground">
-                    {when(m.createdAt)}
-                  </span>
-                </p>
-                <p className="mt-1 whitespace-pre-wrap break-words text-sm">{m.body}</p>
+              </p>
+            )}
+            {isAdmin && (
+              <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-3">
+                <Label htmlFor="sr-status" className="text-muted-foreground">
+                  Status
+                </Label>
+                <Select
+                  value={r.status}
+                  onValueChange={(v) => changeStatus(v as SupportStatus)}
+                  disabled={busy}
+                >
+                  <SelectTrigger id="sr-status" className="w-40">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(["open", "in_review", "resolved"] as const).map((s) => (
+                      <SelectItem key={s} value={s}>
+                        {SUPPORT_STATUS_LABEL[s]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
-            </li>
-          );
-        })}
-      </ol>
+            )}
+          </CardContent>
+        </Card>
+
+        <ol className="space-y-3 pt-4" aria-label="Conversation">
+          {items.map((it) =>
+            it.type === "message" ? (
+              <MessageRow key={it.m.id} m={it.m} mine={it.m.authorId === myId} />
+            ) : (
+              <EventRow key={it.e.id} e={it.e} mine={it.e.actorId === myId} />
+            ),
+          )}
+        </ol>
+      </div>
+
+      {resolved && <hr className="border-t-[3px] border-border" />}
 
       {!isAdmin && !resolved && r.lastAuthorRole === "customer" && (
         <p className="text-sm text-muted-foreground">{SUPPORT_REPLY_PROMISE}</p>
       )}
 
-      <Card>
-        <CardContent className="space-y-3 pt-6">
-          <Label htmlFor="sr-reply">
-            {isAdmin ? `Reply to ${r.customerName}` : resolved ? "Still need help?" : "Add a reply"}
-          </Label>
-          {!isAdmin && resolved && (
-            <p className="text-xs text-muted-foreground">
-              This request is resolved. Replying will reopen it.
-            </p>
-          )}
-          <Textarea
-            id="sr-reply"
-            rows={4}
-            maxLength={MESSAGE_MAX}
-            value={reply}
-            onChange={(e) => setReply(e.target.value)}
-          />
-          <div className="flex flex-wrap justify-end gap-2">
-            {isAdmin && !resolved && (
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={async () => {
-                  if (reply.trim() && !(await send())) return;
-                  changeStatus("resolved");
-                }}
-              >
-                {reply.trim() ? "Send & resolve" : "Mark resolved"}
-              </Button>
-            )}
-            <Button onClick={send} disabled={busy || !reply.trim()}>
-              <Send className="h-4 w-4" /> {busy ? "Sending…" : "Send reply"}
+      {resolved && !(composing && !isAdmin) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/50 px-4 py-3">
+          <p className="text-sm text-muted-foreground">
+            {isAdmin
+              ? "Resolved. The customer can still reply, which reopens it."
+              : "This request is resolved. Still need help? Replying will reopen it."}
+          </p>
+          {isAdmin ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => changeStatus("open")}
+            >
+              <RefreshCcw className="h-4 w-4" /> Reopen
             </Button>
-          </div>
-        </CardContent>
-      </Card>
+          ) : (
+            <Button variant="outline" size="sm" onClick={() => setComposing(true)}>
+              Reply
+            </Button>
+          )}
+        </div>
+      )}
+
+      {showComposer && (
+        <Card>
+          <CardContent className="space-y-3 pt-6">
+            <Label htmlFor="sr-reply">
+              {isAdmin
+                ? `Reply to ${r.customerName}`
+                : resolved
+                  ? "Still need help?"
+                  : "Add a reply"}
+            </Label>
+            {!isAdmin && resolved && (
+              <p className="text-xs text-muted-foreground">
+                This request is resolved. Replying will reopen it.
+              </p>
+            )}
+            <Textarea
+              id="sr-reply"
+              rows={4}
+              maxLength={MESSAGE_MAX}
+              autoFocus={composing}
+              value={reply}
+              onChange={(e) => setReply(e.target.value)}
+            />
+            <div className="flex flex-wrap justify-end gap-2">
+              {isAdmin && (
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={async () => {
+                    if (reply.trim() && !(await send())) return;
+                    changeStatus("resolved");
+                  }}
+                >
+                  <CircleCheck className="h-4 w-4 text-emerald-600" />
+                  {reply.trim() ? "Send & resolve" : "Mark as resolved"}
+                </Button>
+              )}
+              {!isAdmin && resolved && (
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    setComposing(false);
+                    setReply("");
+                  }}
+                >
+                  Cancel
+                </Button>
+              )}
+              <Button
+                onClick={async () => {
+                  if (await send()) setComposing(false);
+                }}
+                disabled={busy || !reply.trim()}
+              >
+                <Send className="h-4 w-4" /> {busy ? "Sending…" : "Send reply"}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
     </div>
+  );
+}
+
+function MessageRow({ m, mine }: { m: SupportMessage; mine: boolean }) {
+  const staff = m.authorRole === "admin";
+  return (
+    // relative: sits above the timeline line, which runs behind the bubbles.
+    <li className={cn("relative flex", mine ? "justify-end" : "justify-start")}>
+      <div
+        className={cn(
+          "max-w-[85%] rounded-lg border px-4 py-3",
+          staff ? "border-primary/20 bg-muted" : "bg-card",
+        )}
+      >
+        <p className="text-xs font-medium">
+          {mine ? "You" : m.authorName}
+          <span className="ml-2 font-normal text-muted-foreground">{when(m.createdAt)}</span>
+        </p>
+        <p className="mt-1 whitespace-pre-wrap break-words text-sm">{m.body}</p>
+      </div>
+    </li>
+  );
+}
+
+// "CarefulTO Support marked this request as resolved", with a round icon on
+// the timeline line: green for resolved, amber for reopened (the theme's
+// Resolved and Open badge colours).
+function EventRow({ e, mine }: { e: SupportEvent; mine: boolean }) {
+  const isResolved = e.kind === "resolved";
+  const Icon = isResolved ? CircleCheck : RefreshCcw;
+  return (
+    <li className="relative flex items-center gap-3 py-1" data-testid={`event-${e.kind}`}>
+      <span
+        className={cn(
+          "flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white ring-4 ring-background",
+          isResolved ? "bg-emerald-600" : "bg-amber-500",
+        )}
+      >
+        <Icon className="h-4 w-4" aria-hidden />
+      </span>
+      <p className="text-sm text-muted-foreground">
+        <span className="font-semibold text-foreground">{e.actorName}</span>
+        {mine && " (you)"}{" "}
+        {isResolved ? (
+          <>
+            marked this request as <span className="font-semibold text-foreground">resolved</span>
+          </>
+        ) : (
+          "reopened this request"
+        )}
+        <span className="whitespace-nowrap"> · {when(e.createdAt)}</span>
+      </p>
+    </li>
   );
 }
