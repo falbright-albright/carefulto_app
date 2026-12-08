@@ -209,3 +209,14 @@ CREATE INDEX IF NOT EXISTS idx_support_messages_request ON support_messages(requ
 ALTER TABLE order_events ALTER COLUMN order_id DROP NOT NULL;
 ALTER TABLE order_events ADD COLUMN IF NOT EXISTS support_request_id UUID
   REFERENCES support_requests(id) ON DELETE CASCADE;
+
+-- ---------------------------------------------------------------------------
+-- Delivery rating. When verifying a delivery the customer may rate it 1–5
+-- stars and leave a short comment (both optional). A courier's average
+-- rating is the mean over their rated deliveries; unrated ones don't count.
+-- ---------------------------------------------------------------------------
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS rating SMALLINT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS rating_comment TEXT;
+DO $$ BEGIN
+  ALTER TABLE orders ADD CONSTRAINT orders_rating_range CHECK (rating BETWEEN 1 AND 5);
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
