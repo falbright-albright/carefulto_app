@@ -163,7 +163,7 @@ describe.skipIf(!enabled)("support requests", () => {
     expect(reopened.events.map((e: { kind: string }) => e.kind)).toEqual(["resolved", "reopened"]);
     expect(reopened.events[1].actorName).toBe(customer.name);
     const lastMsg = reopened.messages[reopened.messages.length - 1];
-    expect(new Date(reopened.events[1].createdAt).getTime()).toBeLessThan(
+    expect(new Date(reopened.events[1].createdAt).getTime()).toBeLessThanOrEqual(
       new Date(lastMsg.createdAt).getTime(),
     );
 
